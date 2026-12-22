@@ -192,7 +192,8 @@ Returns
 ```text
 POST /document/upload
 Authorization: Bearer <access_token>
-accepts the file with key: file
+file: <file>
+key: <idempotency_key>
 ```
 
 Returns
@@ -219,24 +220,12 @@ Authorization: Bearer <access_token>
 
 ### 4. Ask Questions
 
-```text
-POST /chat/
-# If not the doc_id include the filename of the invoice in the query.
-```
-
-Example
-
-```json
-{
-    "doc_id": "...",
-    "query": "Summarize this invoice."
-}
-```
+Ask natural-language questions about your processed invoices using [Docstruct-QA](https://github.com/isouvikdas/Docstruct-QA), a separate FastAPI service built with LangGraph and Gemini for document question answering.
 
 ## Future Improvements
 
 - [ ] Add unit and integration tests
-- [ ] API rate limiting to prevent upload abuse
+- [x] API rate limiting to prevent upload abuse
 - [ ] Real-time task progress using Server-Sent Events (so users know when OCR is done)
 - [ ] File validation & stricter upload policies (file type checks, size limits, malware scanning)
 - [ ] CI/CD pipeline with GitHub Actions (lint, test, deploy on push)
