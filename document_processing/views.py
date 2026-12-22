@@ -24,7 +24,7 @@ def upload_file_view(request):
             return response.Response({'status': "Too many requests"}, status=status.HTTP_429_TOO_MANY_REQUESTS)
         file = request.FILES.get('file')
         key = request.data.get('key')
-        request_body = request.data.get({'filename': file.name, 'user_id': request.user.id})
+        request_body = {'filename': file.name, 'user_id': request.user.id}
         endpoint = 'POST /upload'
         idem = claim_idem_or_create(key, endpoint, request_body)
         if idem and idem.state == 'COMPLETED':
@@ -51,7 +51,7 @@ def upload_file_view(request):
             is_embedded=False
         )
         serializer = DocumentSerializer(saved_document)
-        tasks.process_file.delay(saved_document.id, idem.key)
+        tasks.process_file.delay(saved_document.id, key)
         return response.Response(serializer.data, status=status.HTTP_201_CREATED)
     except IdempotencyKeyMismatch as e:
         logger.exception(e)

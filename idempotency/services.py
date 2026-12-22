@@ -22,10 +22,16 @@ def store_idem(key: str, endpoint: str, request_body: dict):
 
 def update_idem(key: str, status_code: int, response_body: dict, state: str):
     idem = IdempotencyRecord.objects.filter(key=key).first()
+
     if idem:
-        idem.objects.update(status_code=status_code, response_body=response_body, state=state)
+        idem.status_code = status_code
+        idem.response_body = response_body
+        idem.state = state
+        idem.save(update_fields=['status_code', 'response_body', 'state'])
     else:
-        raise
+        raise IdempotencyRecord.DoesNotExist(
+            f"No idempotency record found for key: {key}"
+        )
 
 def claim_idem_or_create(
     key: str,
@@ -55,7 +61,7 @@ def hash_payload(payload: dict) -> str:
     canonical = json.dumps(
         payload,
         sort_keys=True,
-        separator=(",", ":")
+        separators=(",", ":")
     )
 
     return hashlib.sha256(

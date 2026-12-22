@@ -13,7 +13,8 @@ connection = (
     f"postgresql+psycopg://"
     f"{os.getenv('DATABASE_USERNAME')}:"
     f"{os.getenv('DATABASE_PASSWORD')}@"
-    f"host.docker.internal:5432/postgres"
+    f"{os.getenv('DATABASE_HOST')}:5432/"
+    f"{os.getenv('DATABASE_DB')}"
 )
 
 vector_store = PGVector(

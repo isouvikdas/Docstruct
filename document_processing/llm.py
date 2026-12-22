@@ -2,30 +2,104 @@ from langchain.agents import create_agent
 from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool
 from pydantic import BaseModel
-from typing import Optional
 from dotenv import load_dotenv
 from deepagents import create_deep_agent
 from deepagents.backends import StateBackend
 from langchain.chat_models import init_chat_model
 from .vector_store import vector_store
-import time
-import random
 import uuid
 import logging
+import time
+import random
+from typing import Optional, Callable, TypeVar
 
 logger = logging.getLogger(__name__)
 load_dotenv()
 
 MODEL = "google_genai:gemini-3.5-flash"
 
+logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
+
+
+def is_quota_error(error: Exception) -> bool:
+    current = error
+
+    while current:
+        status_code = (
+                getattr(current, "status_code", None)
+                or getattr(current, "code", None)
+        )
+
+        if status_code == 429:
+            message = str(current).lower()
+
+            if any(term in message for term in (
+                    "per_day",
+                    "per day",
+                    "daily quota",
+                    "requests per day",
+                    "quota exceeded",
+                    "resource_exhausted",
+            )):
+                return True
+
+        current = current.__cause__ or current.__context__
+
+    return False
+
+
+def invoke_with_retry(
+        operation: Callable[[], T],
+        operation_name: str,
+        max_attempts: int = 3
+) -> T:
+    last_error: Optional[Exception] = None
+
+    for attempt in range(1, max_attempts + 1):
+        try:
+            logger.info("%s started (attempt %d)", operation_name, attempt)
+            return operation()
+
+        except Exception as e:
+
+            if is_quota_error(e):
+                logger.error(
+                    "%s stopped because Gemini quota is exhausted.",
+                    operation_name
+                )
+                raise
+
+            if attempt == max_attempts:
+                logger.exception("%s failed after all attempts", operation_name)
+                raise
+
+            delay = min(2 ** attempt + random.uniform(0, 1), 30)
+            logger.warning(
+                "%s failed on attempt %d. Retrying in %.2f seconds.",
+                operation_name,
+                attempt,
+                delay
+            )
+            time.sleep(delay)
+
+    raise last_error
+
+
 class LLM:
     def __init__(self):
-        self.invoice_agent = create_agent(
+        self.chat_model = init_chat_model(
             model=MODEL,
+            max_retries=0
+        )
+
+        self.invoice_agent = create_agent(
+            model=self.chat_model,
             system_prompt=DOCUMENT_PROCESS_INSTRUCTIONS,
             response_format=InvoiceExtraction,
         )
-        self.chat_model = init_chat_model(model=MODEL)
+
         self.deep_agent = create_deep_agent(
             model=self.chat_model,
             tools=[search_invoices],
@@ -34,47 +108,42 @@ class LLM:
             subagents=[chunk_analyst_subagent]
         )
 
-    def ask_llm(self, query: str, max_retries: int = 1):
-        base_delay = 1
-        attempt = 1
-        exception: Optional[Exception] = None
-        while attempt <= max_retries:
-            try:
-                result = self.deep_agent.invoke(
-                    {'messages': [HumanMessage(content=query)]}
-                )
-                messages = result['messages']
-                final_response = messages[-1].content
-                return final_response
+    def ask_llm(self, query: str, max_retries: int = 3):
+        def operation():
+            result = self.deep_agent.invoke({
+                "messages": [HumanMessage(content=query)]
+            })
+            return result["messages"][-1].content
 
-            except BaseException as e:
-                delay = (base_delay * 2 ** attempt + random.uniform(0, 1))
-                logger.error(f"Retrying in {delay:.2f} seconds...")
-                logger.exception("deep agent failed")
-                time.sleep(delay)
-                attempt += 1
-                exception = e
-        raise exception
+        return invoke_with_retry(
+            operation,
+            "Deep agent",
+            max_retries
+        )
 
-    def extract_invoice_with_llm(self, invoice: str, max_retries: int = 5) -> str:
-        base_delay = 1
-        attempt = 1
-        exception: Optional[Exception] = None
-        while attempt <= max_retries:
-            try:
-                response = self.invoice_agent.invoke({"messages": [{"role": "user", "content": invoice}]}, )
-                return response['structured_response']
-            except BaseException as e:
-                delay = (base_delay * 2 ** attempt + random.uniform(0, 1))
-                logger.error(f"Retrying in {delay:.2f} seconds...")
-                logger.exception("invoice agent failed")
-                time.sleep(delay)
-                attempt += 1
-                exception = e
-        raise exception
+    def extract_invoice_with_llm(
+            self,
+            invoice: str,
+            max_retries: int = 3
+    ) -> str:
+        def operation():
+            response = self.invoice_agent.invoke({
+                "messages": [
+                    {"role": "user", "content": invoice}
+                ]
+            })
+
+            return response["structured_response"].model_dump_json()
+
+        return invoke_with_retry(
+            operation,
+            "Invoice extraction",
+            max_retries
+        )
 
 
 backend = StateBackend()
+
 
 @tool(parse_docstring=True)
 def search_invoices(query: str, filename: str = None, document_id: str = None, user_id: str = None) -> str:
@@ -124,8 +193,6 @@ def search_invoices(query: str, filename: str = None, document_id: str = None, u
             f"Saved {len(saved_paths)} invoice chunks:\n"
             + "\n".join(saved_paths)
     )
-
-
 
 
 class LineItem(BaseModel):
