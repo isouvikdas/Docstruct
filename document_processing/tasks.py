@@ -19,8 +19,6 @@ logger = logging.getLogger(__name__)
 @shared_task
 def process_file(document_id, idem_key: str):
     try:
-        idem = IdempotencyRecord.objects.filter(key=idem_key).first()
-        idem.status = 'COMPLETED'
         document = Document.objects.get(id=document_id)
         document.status = "PROCESSING"
         document.save()
@@ -39,6 +37,12 @@ def process_file(document_id, idem_key: str):
             document.status = "FAILED"
             document.error_text = "OCR extraction failed"
             document.save()
+            update_idem(
+                idem_key,
+                status_code=200,
+                response_body={'error': 'OCR extraction failed'},
+                state='COMPLETED'
+            )
             return
         document.save()
         llm = LLM()
@@ -52,7 +56,7 @@ def process_file(document_id, idem_key: str):
             document.extracted_data = data
             document.save()
             embed_documents.delay(document.id)
-            update_idem(idem_key, status_code=200, response_body={'message': 'Success', 'data': json.loads(data)},
+            update_idem(idem_key, status_code=200, response_body={'message': 'Success', 'data': data},
                         state='COMPLETED')
         else:
             document.status = "FAILED"
@@ -66,5 +70,7 @@ def process_file(document_id, idem_key: str):
             status="FAILED",
             error_text=str(e)
         )
+        logger.error("Attempting idempotency update for key: %s", idem_key)
         update_idem(idem_key, status_code=200, response_body={'error': str(e)}, state='COMPLETED')
+        logger.error("Idempotency update successful")
 
